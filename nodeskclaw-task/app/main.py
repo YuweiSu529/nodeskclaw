@@ -80,8 +80,27 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("SEED_DATA_ENABLED=false，跳过种子数据")
 
-    yield
-    await engine.dispose()
+    successor_processor = None
+    if settings.SUCCESSOR_JOB_ENABLED:
+        from app.core.deps import async_session_factory
+        from app.services.task_successor_service import SuccessorJobProcessor
+
+        successor_processor = SuccessorJobProcessor(
+            async_session_factory,
+            settings,
+        )
+        await successor_processor.start()
+        logger.info("后继任务作业处理器已启动")
+    else:
+        logger.info("SUCCESSOR_JOB_ENABLED=false，后继任务作业处理器保持关闭")
+    app.state.successor_job_processor = successor_processor
+
+    try:
+        yield
+    finally:
+        if successor_processor is not None:
+            await successor_processor.stop()
+        await engine.dispose()
 
 
 app = FastAPI(

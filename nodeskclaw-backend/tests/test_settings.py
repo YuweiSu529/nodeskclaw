@@ -49,6 +49,16 @@ def test_settings_keeps_non_k8s_llm_proxy_service_url() -> None:
     assert settings.LLM_PROXY_INTERNAL_URL == "http://llm-proxy:8080"
 
 
+def test_settings_parses_skip_auto_migrate_from_environment_style_value() -> None:
+    settings = Settings(
+        DEBUG=True,
+        DATABASE_URL="postgresql+asyncpg://user:pass@localhost:5432/nodeskclaw_test",
+        SKIP_AUTO_MIGRATE="1",
+    )
+
+    assert settings.SKIP_AUTO_MIGRATE is True
+
+
 def test_resolve_docker_localhost_to_host_docker_internal() -> None:
     endpoints = resolve_platform_endpoints(
         compute_provider="docker",

@@ -1,6 +1,6 @@
 """Application settings."""
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -42,6 +42,11 @@ class Settings(BaseSettings):
 
     WORKER_LEASE_TTL_SECONDS: int = 60
     WORKER_HEARTBEAT_TIMEOUT_SECONDS: int = 60
+
+    SUCCESSOR_JOB_ENABLED: bool = False
+    SUCCESSOR_JOB_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0, le=300)
+    SUCCESSOR_JOB_BATCH_SIZE: int = Field(default=10, ge=1, le=100)
+    SUCCESSOR_JOB_MAX_ATTEMPTS: int = Field(default=10, ge=1, le=100)
 
     SEED_DATA_ENABLED: bool = True
     SEED_DATA_DIR: str = "app/data/seed"
