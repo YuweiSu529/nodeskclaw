@@ -33,8 +33,18 @@ from app.services.json_utils import dumps_json, loads_json
 logger = logging.getLogger(__name__)
 
 SUCCESSOR_INPUT_MAPPER = "ORDER_DELIVERY_CONFIRMATION_V1"
+ATTACHMENT_UPLOAD_INPUT_MAPPER = "ORDER_ATTACHMENT_UPLOAD_V1"
 SOURCE_OUTPUT_SCHEMA = "ORDER_DOWNLOAD_PUSH_OUTPUT_V1"
+ATTACHMENT_SOURCE_OUTPUT_SCHEMA = "ORDER_DELIVERY_CONFIRMATION_OUTPUT_V1"
 TARGET_WORKFLOW_CODE = "srm_update_expected_delivery_dates"
+ATTACHMENT_TARGET_WORKFLOW_CODE = "srm_upload_order_attachment"
+_SUPPORTED_SUCCESSORS = {
+    SUCCESSOR_INPUT_MAPPER: (SOURCE_OUTPUT_SCHEMA, TARGET_WORKFLOW_CODE),
+    ATTACHMENT_UPLOAD_INPUT_MAPPER: (
+        ATTACHMENT_SOURCE_OUTPUT_SCHEMA,
+        ATTACHMENT_TARGET_WORKFLOW_CODE,
+    ),
+}
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _RETRY_DELAYS_SECONDS = (5, 30, 120, 600, 1800, 3600)
 
@@ -59,10 +69,8 @@ def _successor_spec(config: Mapping[str, Any]) -> tuple[str, str] | None:
     input_mapper = raw.get("inputMapper")
     if not isinstance(target_binding_id, str) or not target_binding_id.strip():
         raise ValueError("successor.targetWorkflowBindingId is required")
-    if input_mapper != SUCCESSOR_INPUT_MAPPER:
-        raise ValueError(
-            f"successor.inputMapper must be {SUCCESSOR_INPUT_MAPPER}"
-        )
+    if not isinstance(input_mapper, str) or input_mapper not in _SUPPORTED_SUCCESSORS:
+        raise ValueError(f"successor.inputMapper must be one of {', '.join(sorted(_SUPPORTED_SUCCESSORS))}")
     return target_binding_id.strip(), input_mapper
 
 
@@ -83,7 +91,7 @@ async def validate_successor_binding_config(
         ) from exc
     if spec is None:
         return
-    target_binding_id, _ = spec
+    target_binding_id, input_mapper = spec
     if source_binding_id is not None and target_binding_id == source_binding_id:
         raise BadRequestError(
             message="后继 Binding 不能指向自身",
@@ -129,9 +137,10 @@ async def validate_successor_binding_config(
             message="后继 Binding 缺少精确 Flow 版本快照",
             message_key="errors.autotask.successor_flow_snapshot_missing",
         )
-    if template.code != TARGET_WORKFLOW_CODE:
+    target_workflow_code = _SUPPORTED_SUCCESSORS[input_mapper][1]
+    if template.code != target_workflow_code:
         raise BadRequestError(
-            message=f"后继模板必须为 {TARGET_WORKFLOW_CODE}",
+            message=f"后继模板必须为 {target_workflow_code}",
             message_key="errors.autotask.successor_workflow_code_invalid",
         )
 
@@ -215,9 +224,7 @@ def validate_delivery_confirmation_input(input_data: Mapping[str, Any]) -> None:
         if not isinstance(material_number, str) or not material_number.strip():
             invalid_fields.append(f"order_lines[{index}].material_number")
         if not isinstance(expected_date, str) or not _valid_date(expected_date):
-            invalid_fields.append(
-                f"order_lines[{index}].expected_delivery_date"
-            )
+            invalid_fields.append(f"order_lines[{index}].expected_delivery_date")
     if invalid_fields:
         raise BadRequestError(
             message="交货日期任务输入不完整或格式错误",
@@ -312,17 +319,11 @@ def map_delivery_confirmation_input(
                 "line_number": line_number,
                 "material_number": material_number,
                 "item_name": _optional_text(raw_line.get("itemName")),
-                "item_specification": _optional_text(
-                    raw_line.get("itemSpecification")
-                ),
+                "item_specification": _optional_text(raw_line.get("itemSpecification")),
                 "order_quantity": _optional_text(raw_line.get("orderQuantity")),
-                "order_quantity_uom": _optional_text(
-                    raw_line.get("orderQuantityUom")
-                ),
+                "order_quantity_uom": _optional_text(raw_line.get("orderQuantityUom")),
                 "request_date": _optional_text(raw_line.get("requestDate")),
-                "standard_delivery_days": _optional_text(
-                    raw_line.get("standardDeliveryDays")
-                ),
+                "standard_delivery_days": _optional_text(raw_line.get("standardDeliveryDays")),
                 "expected_delivery_date": None,
             }
         )
@@ -335,6 +336,33 @@ def map_delivery_confirmation_input(
         "source_run_id": source_run_id,
         "order_lines": order_lines,
     }
+
+
+def map_attachment_upload_input(
+    output: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    if not isinstance(output, Mapping):
+        raise SuccessorJobError(
+            "SUCCESSOR_OUTPUT_MISSING",
+            "来源 Run 没有结构化成功输出",
+        )
+    if output.get("schemaVersion") != ATTACHMENT_SOURCE_OUTPUT_SCHEMA:
+        raise SuccessorJobError(
+            "SUCCESSOR_OUTPUT_SCHEMA_UNSUPPORTED",
+            "来源 Run 输出 Schema 不受支持",
+        )
+    if output.get("signed") is not True:
+        raise SuccessorJobError(
+            "SUCCESSOR_OUTPUT_NOT_SIGNED",
+            "来源 Run 未确认订单已经签章",
+        )
+    reply_status = _required_text(output.get("replyStatus"), "replyStatus")
+    if reply_status != "已回签":
+        raise SuccessorJobError(
+            "SUCCESSOR_OUTPUT_REPLY_STATUS_INVALID",
+            "来源 Run 的订单回复状态不是已回签",
+        )
+    return {"po_no": _required_text(output.get("poNo"), "poNo")}
 
 
 async def list_successor_jobs(
@@ -460,7 +488,9 @@ class SuccessorJobProcessor:
                         .limit(self._batch_size)
                         .with_for_update(skip_locked=True)
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
             for job in jobs:
                 await self._process_job(db, job, now=now)
@@ -495,9 +525,7 @@ class SuccessorJobProcessor:
                 len(_RETRY_DELAYS_SECONDS) - 1,
             )
             job.status = SuccessorJobStatus.RETRYING
-            job.next_attempt_at = now + timedelta(
-                seconds=_RETRY_DELAYS_SECONDS[delay_index]
-            )
+            job.next_attempt_at = now + timedelta(seconds=_RETRY_DELAYS_SECONDS[delay_index])
         else:
             job.status = SuccessorJobStatus.FAILED
             job.next_attempt_at = None
@@ -578,43 +606,48 @@ class SuccessorJobProcessor:
                 "SUCCESSOR_PORTAL_MISMATCH",
                 "来源任务与后继 Binding 的 Portal 不一致",
             )
-        if (
-            not target_binding.rpa_flow_version_id
-            or not target_binding.flow_checksum_snapshot
-        ):
+        if not target_binding.rpa_flow_version_id or not target_binding.flow_checksum_snapshot:
             raise SuccessorJobError(
                 "SUCCESSOR_FLOW_SNAPSHOT_MISSING",
                 "后继 Binding 缺少精确 Flow 版本快照",
             )
-        if target_template.code != TARGET_WORKFLOW_CODE:
-            raise SuccessorJobError(
-                "SUCCESSOR_WORKFLOW_CODE_INVALID",
-                "后继模板类型不受支持",
-            )
-        if job.input_mapper != SUCCESSOR_INPUT_MAPPER:
+        successor_definition = _SUPPORTED_SUCCESSORS.get(job.input_mapper)
+        if successor_definition is None:
             raise SuccessorJobError(
                 "SUCCESSOR_INPUT_MAPPER_UNSUPPORTED",
                 "后继输入映射器不受支持",
             )
+        _, target_workflow_code = successor_definition
+        if target_template.code != target_workflow_code:
+            raise SuccessorJobError(
+                "SUCCESSOR_WORKFLOW_CODE_INVALID",
+                "后继模板类型不受支持",
+            )
 
-        input_data = map_delivery_confirmation_input(
-            source_run.output,
-            source_task_id=source_task.id,
-            source_run_id=source_run.id,
-        )
+        if job.input_mapper == SUCCESSOR_INPUT_MAPPER:
+            input_data = map_delivery_confirmation_input(
+                source_run.output,
+                source_task_id=source_task.id,
+                source_run_id=source_run.id,
+            )
+            child_title = f"2. 在 SRM 系统中填入交货日期并确认 - {input_data['po_no']}"
+            child_status = TaskStatus.DRAFT
+            queue_immediately = False
+        else:
+            input_data = map_attachment_upload_input(source_run.output)
+            child_title = f"3. 上传订单附件 - {input_data['po_no']}"
+            child_status = TaskStatus.QUEUED
+            queue_immediately = True
         child = AutomationTask(
             tenant_id=source_task.tenant_id,
-            title=(
-                "2. 在 SRM 系统中填入交货日期并确认 - "
-                f"{input_data['po_no']}"
-            ),
+            title=child_title,
             task_type=target_template.code,
             portal_account_id=target_binding.portal_account_id,
             workflow_binding_id=target_binding.id,
             entity_type=source_task.entity_type,
             erp_entity_code=source_task.erp_entity_code,
             erp_entity_name=source_task.erp_entity_name,
-            status=TaskStatus.DRAFT,
+            status=child_status,
             priority=source_task.priority,
             input=dumps_json(input_data),
             created_by=source_task.created_by,
@@ -624,11 +657,21 @@ class SuccessorJobProcessor:
         )
         db.add(child)
         await db.flush()
+        if queue_immediately:
+            db.add(
+                RpaRun(
+                    task_id=child.id,
+                    rpa_flow_id=target_binding.rpa_flow_id,
+                    status=RunStatus.QUEUED,
+                )
+            )
         db.add(
             TaskMessage(
                 task_id=child.id,
                 role="system",
-                content=f"由任务 {source_task.id} 的成功运行自动创建",
+                content=(
+                    f"由任务 {source_task.id} 的成功运行自动创建" + ("并进入执行队列" if queue_immediately else "")
+                ),
                 created_by=source_task.created_by,
             )
         )
