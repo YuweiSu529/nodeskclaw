@@ -58,7 +58,7 @@ async def _auto_migrate() -> None:
 async def lifespan(app: FastAPI):
     logger.info("nodeskclaw-task %s starting", settings.APP_VERSION)
 
-    if os.environ.get("SKIP_AUTO_MIGRATE") != "1":
+    if not settings.SKIP_AUTO_MIGRATE:
         try:
             logger.info("正在执行数据库迁移 (alembic upgrade head) ...")
             await _auto_migrate()

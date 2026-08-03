@@ -130,6 +130,31 @@ def test_create_upload_target_local():
     assert "artifacts/upload/" in url
 
 
+def test_local_artifact_urls_use_separate_configured_bases():
+    with (
+        patch.object(s3_storage.settings, "ARTIFACT_UPLOAD_BASE_URL", "http://127.0.0.1:4520/"),
+        patch.object(s3_storage.settings, "ARTIFACT_DOWNLOAD_BASE_URL", "http://download.example:4520/"),
+    ):
+        upload_url = s3_storage.local_upload_url("tenant/task/run/file.png")
+        download_url = s3_storage.local_download_url("tenant/task/run/file.png")
+
+    assert upload_url.startswith("http://127.0.0.1:4520/api/v1/autotask/artifacts/upload/")
+    assert download_url.startswith("http://download.example:4520/api/v1/autotask/artifacts/download/")
+
+
+def test_local_artifact_urls_fall_back_to_public_base_url():
+    with (
+        patch.object(s3_storage.settings, "PUBLIC_BASE_URL", "http://fallback.example:4520/"),
+        patch.object(s3_storage.settings, "ARTIFACT_UPLOAD_BASE_URL", ""),
+        patch.object(s3_storage.settings, "ARTIFACT_DOWNLOAD_BASE_URL", ""),
+    ):
+        upload_url = s3_storage.local_upload_url("tenant/task/run/file.png")
+        download_url = s3_storage.local_download_url("tenant/task/run/file.png")
+
+    assert upload_url.startswith("http://fallback.example:4520/api/v1/autotask/artifacts/upload/")
+    assert download_url.startswith("http://fallback.example:4520/api/v1/autotask/artifacts/download/")
+
+
 @pytest.mark.asyncio
 async def test_create_worker_upload_url_checks_run_belongs_to_task():
     db = AsyncMock()

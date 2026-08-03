@@ -27,6 +27,8 @@ class Settings(BaseSettings):
 
     ARTIFACT_STORAGE: str = "local"
     ARTIFACT_LOCAL_DIR: str = "./storage/artifacts"
+    ARTIFACT_UPLOAD_BASE_URL: str = ""
+    ARTIFACT_DOWNLOAD_BASE_URL: str = ""
     S3_ENDPOINT: str = ""
     S3_REGION: str = ""
     S3_BUCKET: str = ""
@@ -49,6 +51,7 @@ class Settings(BaseSettings):
     SUCCESSOR_JOB_MAX_ATTEMPTS: int = Field(default=10, ge=1, le=100)
 
     SEED_DATA_ENABLED: bool = True
+    SKIP_AUTO_MIGRATE: bool = False
     SEED_DATA_DIR: str = "app/data/seed"
 
     @field_validator("CORS_ORIGINS", mode="before")
